@@ -3,216 +3,246 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Beat Matcher</title>
+  <title>Beat Replacer</title>
   <style>
-    :root {
-      color-scheme: dark;
+    body {
+      max-width: 680px;
+      margin: 40px auto;
+      padding: 0 18px;
+      color: #f3f5f7;
+      background: #11151c;
       font: 16px/1.5 system-ui, sans-serif;
-      background: #10131a;
-      color: #f4f6fb;
     }
-    body { max-width: 720px; margin: 40px auto; padding: 0 18px; }
-    main { background: #1b202b; padding: 24px; border-radius: 16px; }
-    h1 { margin-top: 0; }
+    main { background: #1c2430; padding: 24px; border-radius: 14px; }
     label { display: block; margin: 18px 0 6px; font-weight: 650; }
     input[type="file"] { width: 100%; }
-    button { padding: 10px 16px; margin: 18px 8px 0 0; cursor: pointer; }
-    #status { min-height: 1.5em; color: #b9c7dd; }
-    .note { color: #aeb8c8; font-size: .92rem; }
-    .readout { margin-top: 14px; }
+    button { margin: 18px 8px 0 0; padding: 10px 16px; cursor: pointer; }
+    #status { min-height: 1.5em; color: #c2cede; }
+    .note { color: #aab7c7; font-size: .92rem; }
   </style>
 </head>
 <body>
 <main>
-  <h1>Beat Matcher</h1>
-  <p>Choose a song and a beat. The app estimates their tempos and matches the song’s playback tempo to the beat.</p>
+  <h1>Beat Replacer</h1>
+  <p>Choose the original track and a replacement sound/sample. The sample is placed at detected transients.</p>
 
-  <label for="song">Song</label>
+  <label for="song">Original track</label>
   <input id="song" type="file" accept="audio/*">
 
-  <label for="beat">Beat</label>
-  <input id="beat" type="file" accept="audio/*">
+  <label for="sample">Replacement sound/sample</label>
+  <input id="sample" type="file" accept="audio/*">
 
-  <label for="beatVolume">Beat volume</label>
-  <input id="beatVolume" type="range" min="0" max="1" step="0.01" value="0.7">
+  <label for="level">Replacement sample level</label>
+  <input id="level" type="range" min="0" max="1.5" value="0.8" step="0.01">
 
-  <div class="readout" id="tempoInfo">Detected tempos: not analyzed yet</div>
-  <p id="status" role="status">Select both audio files to begin.</p>
-
-  <button id="match">Analyze &amp; play</button>
-  <button id="stop">Stop</button>
+  <p id="status" role="status">Choose both audio files.</p>
+  <button id="make">Create mix</button>
+  <button id="download" disabled>Download WAV</button>
 
   <p class="note">
-    Audio is processed in your browser. BPM detection is approximate, and this version
-    plays a matched mix—it does not export a finished audio file.
+    This detects strong audio attacks, not drums specifically. It adds the sample
+    over the original track; it does not isolate or remove the original drums.
+    Audio is processed in your browser.
   </p>
 </main>
 
-<script type="module">
-  import { SoundTouchNode } from
-    "https://esm.sh/@soundtouchjs/audio-worklet";
-
+<script>
   const songInput = document.querySelector("#song");
-  const beatInput = document.querySelector("#beat");
+  const sampleInput = document.querySelector("#sample");
   const statusEl = document.querySelector("#status");
-  const tempoInfo = document.querySelector("#tempoInfo");
-  const beatVolume = document.querySelector("#beatVolume");
+  const downloadButton = document.querySelector("#download");
+  const levelInput = document.querySelector("#level");
 
-  let audioContext;
-  let activeSources = [];
+  let finalWavUrl = null;
 
-  function stop() {
-    for (const source of activeSources) {
-      try { source.stop(); } catch (_) {}
-      try { source.disconnect(); } catch (_) {}
-    }
-    activeSources = [];
+  async function decodeFile(file, context) {
+    return context.decodeAudioData(await file.arrayBuffer());
   }
 
-  async function getContext() {
-    if (!audioContext) {
-      audioContext = new AudioContext();
+  // Find strong sudden increases in short-window audio energy.
+  // A short refractory period helps avoid triggering multiple times
+  // on the same drum hit.
+  function detectTransients(buffer) {
+    const sr = buffer.sampleRate;
+    const hop = 256;
+    const mono = new Float32Array(buffer.length);
+
+    for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+      const data = buffer.getChannelData(channel);
+      for (let i = 0; i < data.length; i++) {
+        mono[i] += data[i] / buffer.numberOfChannels;
+      }
     }
-    if (audioContext.state === "suspended") {
-      await audioContext.resume();
-    }
-    return audioContext;
-  }
 
-  async function decode(file, ctx) {
-    return ctx.decodeAudioData(await file.arrayBuffer());
-  }
-
-  // Lightweight BPM guess based on repeating energy changes.
-  // It is a simple estimate, not a full music beat tracker.
-  function estimateBpm(buffer) {
-    const channel = buffer.getChannelData(0);
-    const sampleRate = buffer.sampleRate;
-    const hop = 512;
-    const envelope = [];
-
-    for (let start = 0; start + hop < channel.length; start += hop) {
+    const rms = [];
+    for (let start = 0; start + hop < mono.length; start += hop) {
       let sum = 0;
-      for (let i = start; i < start + hop; i++) {
-        sum += Math.abs(channel[i]);
-      }
-      envelope.push(sum / hop);
+      for (let i = start; i < start + hop; i++) sum += mono[i] * mono[i];
+      rms.push(Math.sqrt(sum / hop));
     }
 
-    const novelty = envelope.map((value, i) =>
-      Math.max(0, value - (envelope[i - 1] || value))
-    );
+    const rises = new Float32Array(rms.length);
+    for (let i = 1; i < rms.length; i++) {
+      rises[i] = Math.max(0, rms[i] - rms[i - 1]);
+    }
 
-    const frameRate = sampleRate / hop;
-    let bestBpm = 0;
-    let bestScore = -Infinity;
+    const sorted = Array.from(rises).sort((a, b) => a - b);
+    const percentile = sorted[Math.floor(sorted.length * 0.92)] || 0;
+    const threshold = Math.max(percentile * 0.55, 0.002);
+    const minGapFrames = Math.ceil((0.09 * sr) / hop);
 
-    for (let bpm = 60; bpm <= 180; bpm++) {
-      const lag = Math.round((60 / bpm) * frameRate);
-      let score = 0;
+    const hits = [];
+    let lastHitFrame = -minGapFrames;
 
-      for (let i = lag; i < novelty.length; i++) {
-        score += novelty[i] * novelty[i - lag];
-      }
+    for (let i = 2; i < rises.length - 2; i++) {
+      const isPeak =
+        rises[i] >= threshold &&
+        rises[i] >= rises[i - 1] &&
+        rises[i] >= rises[i + 1];
 
-      if (score > bestScore) {
-        bestScore = score;
-        bestBpm = bpm;
+      if (isPeak && i - lastHitFrame >= minGapFrames) {
+        // Move the placement slightly before the detected energy rise.
+        const seconds = Math.max(0, ((i * hop) / sr) - 0.012);
+        hits.push(seconds);
+        lastHitFrame = i;
       }
     }
 
-    return bestBpm;
+    return hits;
   }
 
-  document.querySelector("#match").addEventListener("click", async () => {
-    const songFile = songInput.files[0];
-    const beatFile = beatInput.files[0];
+  function writeAscii(view, offset, text) {
+    for (let i = 0; i < text.length; i++) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  }
 
-    if (!songFile || !beatFile) {
+  function encodeWav(buffer) {
+    const channels = buffer.numberOfChannels;
+    const sampleRate = buffer.sampleRate;
+    const frames = buffer.length;
+    const bytesPerSample = 2;
+    const dataSize = frames * channels * bytesPerSample;
+    const arrayBuffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(arrayBuffer);
+
+    writeAscii(view, 0, "RIFF");
+    view.setUint32(4, 36 + dataSize, true);
+    writeAscii(view, 8, "WAVE");
+    writeAscii(view, 12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * channels * bytesPerSample, true);
+    view.setUint16(32, channels * bytesPerSample, true);
+    view.setUint16(34, 16, true);
+    writeAscii(view, 36, "data");
+    view.setUint32(40, dataSize, true);
+
+    let offset = 44;
+    for (let i = 0; i < frames; i++) {
+      for (let channel = 0; channel < channels; channel++) {
+        const sample = Math.max(-1, Math.min(1, buffer.getChannelData(channel)[i]));
+        view.setInt16(
+          offset,
+          sample < 0 ? sample * 32768 : sample * 32767,
+          true
+        );
+        offset += 2;
+      }
+    }
+
+    return new Blob([arrayBuffer], { type: "audio/wav" });
+  }
+
+  document.querySelector("#make").addEventListener("click", async () => {
+    const songFile = songInput.files[0];
+    const sampleFile = sampleInput.files[0];
+
+    if (!songFile || !sampleFile) {
       statusEl.textContent = "Choose both audio files first.";
       return;
     }
 
-    stop();
-    statusEl.textContent = "Loading audio and analyzing tempos…";
+    downloadButton.disabled = true;
+    statusEl.textContent = "Analyzing audio…";
 
     try {
-      const ctx = await getContext();
-      const [songBuffer, beatBuffer] = await Promise.all([
-        decode(songFile, ctx),
-        decode(beatFile, ctx)
+      const decodeContext = new AudioContext();
+      const [song, sample] = await Promise.all([
+        decodeFile(songFile, decodeContext),
+        decodeFile(sampleFile, decodeContext)
       ]);
 
-      const songBpm = estimateBpm(songBuffer);
-      const beatBpm = estimateBpm(beatBuffer);
+      const hits = detectTransients(song);
+      if (!hits.length) throw new Error("No clear transients detected.");
 
-      if (!songBpm || !beatBpm) {
-        throw new Error("Could not estimate a tempo from one of the files.");
-      }
+      statusEl.textContent = `Found ${hits.length} possible hits. Rendering mix…`;
 
-      // Try equivalent half-time or double-time interpretations so the
-      // stretch ratio is closer to 1 and less extreme.
-      const candidates = [songBpm / 2, songBpm, songBpm * 2]
-        .filter(value => value >= 50 && value <= 200);
-
-      const adjustedSongBpm = candidates.reduce((best, value) =>
-        Math.abs(Math.log(value / beatBpm)) <
-        Math.abs(Math.log(best / beatBpm)) ? value : best
+      const outputChannels = Math.max(2, song.numberOfChannels);
+      const outputLength = song.length + Math.ceil(sample.length * song.sampleRate / sample.sampleRate);
+      const offline = new OfflineAudioContext(
+        outputChannels,
+        outputLength,
+        song.sampleRate
       );
 
-      const rate = adjustedSongBpm / beatBpm;
+      const songSource = offline.createBufferSource();
+      songSource.buffer = song;
+      songSource.connect(offline.destination);
+      songSource.start(0);
 
-      if (rate < 0.5 || rate > 2) {
-        throw new Error("The tempo gap is too large for this demo to match reliably.");
+      // Use a gain node for the replacement sample level.
+      const sampleGain = offline.createGain();
+      sampleGain.gain.value = Number(levelInput.value);
+      sampleGain.connect(offline.destination);
+
+      for (const time of hits) {
+        const source = offline.createBufferSource();
+        source.buffer = sample;
+        source.connect(sampleGain);
+        source.start(time);
       }
 
-      tempoInfo.textContent =
-        `Estimated song: ${songBpm} BPM · Beat: ${beatBpm} BPM · ` +
-        `Song playback rate: ${rate.toFixed(2)}×`;
+      const rendered = await offline.startRendering();
 
-      statusEl.textContent = "Preparing pitch-preserving audio…";
+      // Prevent clipping in the exported WAV.
+      let peak = 0;
+      for (let c = 0; c < rendered.numberOfChannels; c++) {
+        const data = rendered.getChannelData(c);
+        for (let i = 0; i < data.length; i++) {
+          peak = Math.max(peak, Math.abs(data[i]));
+        }
+      }
+      if (peak > 0.99) {
+        const scale = 0.99 / peak;
+        for (let c = 0; c < rendered.numberOfChannels; c++) {
+          const data = rendered.getChannelData(c);
+          for (let i = 0; i < data.length; i++) data[i] *= scale;
+        }
+      }
 
-      // The processor file is served from jsDelivr; no local build or command line.
-      const processorUrl =
-        "https://cdn.jsdelivr.net/npm/@soundtouchjs/audio-worklet@latest/dist/soundtouch-processor.js";
+      const blob = encodeWav(rendered);
+      if (finalWavUrl) URL.revokeObjectURL(finalWavUrl);
+      finalWavUrl = URL.createObjectURL(blob);
 
-      await SoundTouchNode.register(ctx, processorUrl);
-
-      const songProcessor = new SoundTouchNode({ context: ctx });
-      const songGain = ctx.createGain();
-      songGain.gain.value = 1;
-      songProcessor.connect(songGain);
-      songGain.connect(ctx.destination);
-
-      const songSource = ctx.createBufferSource();
-      songSource.buffer = songBuffer;
-      songSource.playbackRate.value = rate;
-      songProcessor.playbackRate.value = rate;
-      songSource.connect(songProcessor);
-
-      const beatSource = ctx.createBufferSource();
-      const beatGain = ctx.createGain();
-      beatSource.buffer = beatBuffer;
-      beatGain.gain.value = Number(beatVolume.value);
-      beatSource.connect(beatGain);
-      beatGain.connect(ctx.destination);
-
-      const startAt = ctx.currentTime + 0.15;
-      songSource.start(startAt);
-      beatSource.start(startAt);
-
-      activeSources = [songSource, beatSource, songProcessor, songGain, beatGain];
-      statusEl.textContent = "Playing matched-tempo tracks.";
+      downloadButton.disabled = false;
+      statusEl.textContent = `Done. Added the sample at ${hits.length} detected hit positions.`;
+      await decodeContext.close();
     } catch (error) {
       console.error(error);
-      statusEl.textContent =
-        `Could not process these files: ${error.message || "unknown error"}`;
+      statusEl.textContent = `Could not create mix: ${error.message}`;
     }
   });
 
-  document.querySelector("#stop").addEventListener("click", () => {
-    stop();
-    statusEl.textContent = "Stopped.";
+  downloadButton.addEventListener("click", () => {
+    if (!finalWavUrl) return;
+
+    const link = document.createElement("a");
+    link.href = finalWavUrl;
+    link.download = "beat-replaced-mix.wav";
+    link.click();
   });
 </script>
 </body>
