@@ -5,438 +5,677 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Beat Replacer</title>
   <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #111318;
+      color: #f2f4f8;
+    }
+
     body {
-      max-width: 680px;
+      max-width: 760px;
       margin: 40px auto;
-      padding: 0 18px;
-      color: #f3f5f7;
-      background: #11151c;
-      font: 16px/1.5 system-ui, sans-serif;
+      padding: 0 20px;
     }
-    main {
-      background: #1c2430;
-      padding: 24px;
-      border-radius: 14px;
+
+    h1 { margin-bottom: 8px; }
+    p { color: #b9c0cc; line-height: 1.5; }
+
+    .panel {
+      background: #1a1e26;
+      border: 1px solid #303744;
+      border-radius: 12px;
+      padding: 20px;
+      margin: 18px 0;
     }
+
     label {
       display: block;
-      margin: 18px 0 6px;
       font-weight: 650;
+      margin-bottom: 8px;
     }
-    input[type="file"], input[type="range"] { width: 100%; }
+
+    input[type="file"] {
+      display: block;
+      width: 100%;
+      margin: 8px 0 4px;
+    }
+
+    input[type="range"] { width: 100%; }
+
+    .hint, .status {
+      color: #b9c0cc;
+      font-size: .92rem;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+
     button {
-      margin: 18px 8px 0 0;
-      padding: 10px 16px;
+      border: 0;
+      border-radius: 8px;
+      padding: 11px 16px;
+      font: inherit;
+      font-weight: 700;
       cursor: pointer;
+      color: #101318;
+      background: #8bd5ff;
     }
-    button:disabled { cursor: not-allowed; opacity: .55; }
-    #status { min-height: 1.5em; color: #c2cede; }
-    .note { color: #aab7c7; font-size: .92rem; }
+
+    button.secondary { background: #c8d0dc; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+
+    .status { min-height: 1.5em; margin-top: 14px; }
+    .status.error { color: #ff9b9b; }
+    .status.success { color: #9ce6b0; }
+
+    .value { float: right; font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
-<main>
   <h1>Beat Replacer</h1>
   <p>
-    The app detects hits in the original, then adjusts the replacement sample’s
-    pitch and loudness to match each hit. The original track itself is muted.
+    Detect hits in a track and trigger a replacement sample at each hit.
+    The original track is used for analysis only; it is muted in the rendered result.
   </p>
 
-  <label for="song">Original track (used for timing, pitch, and loudness)</label>
-  <input id="song" type="file" accept="audio/*">
+  <section class="panel">
+    <label for="trackFile">Original track</label>
+    <input id="trackFile" type="file" accept="audio/*">
+    <div class="hint">Choose the song or audio track to analyze.</div>
+  </section>
 
-  <label for="sample">Replacement sound (use a short, single-hit sample)</label>
-  <input id="sample" type="file" accept="audio/*">
+  <section class="panel">
+    <label for="sampleFile">Replacement sample</label>
+    <input id="sampleFile" type="file" accept="audio/*">
+    <div class="hint">Choose the sound that should play at detected hits.</div>
+  </section>
 
-  <label for="level">Overall replacement level</label>
-  <input id="level" type="range" min="0" max="1.5" value="1" step="0.01">
-  <span id="levelValue">1.00</span>
+  <section class="panel">
+    <label for="volume">
+      Replacement volume
+      <span class="value" id="volumeValue">100%</span>
+    </label>
+    <input id="volume" type="range" min="0" max="200" value="100">
+    <div class="hint">This setting is applied when you create the mix.</div>
+  </section>
 
-  <p id="status" role="status">Choose both audio files.</p>
+  <section class="panel">
+    <label for="sensitivity">
+      Detection sensitivity
+      <span class="value" id="sensitivityValue">50%</span>
+    </label>
+    <input id="sensitivity" type="range" min="1" max="100" value="50">
+    <div class="hint">Increase it to detect quieter hits; decrease it if too many hits trigger.</div>
 
-  <button id="make">Create replacement track</button>
-  <button id="play" disabled>Play</button>
-  <button id="stop" disabled>Stop</button>
-  <button id="download" disabled>Download WAV</button>
+    <div class="controls">
+      <button id="createButton" disabled>Create</button>
+      <button id="playButton" class="secondary" disabled>Play</button>
+      <button id="downloadButton" class="secondary" disabled>Download WAV</button>
+    </div>
 
-  <p class="note">
-    The original is fully muted, including vocals and instruments. The detector
-    looks for strong attacks, not drums specifically. Pitch and loudness matching
-    are estimates; unpitched sounds may not have a meaningful pitch to match.
-  </p>
-</main>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+  </section>
 
-<script>
-  const songInput = document.querySelector("#song");
-  const sampleInput = document.querySelector("#sample");
-  const levelInput = document.querySelector("#level");
-  const levelValue = document.querySelector("#levelValue");
-  const statusEl = document.querySelector("#status");
+  <script>
+    "use strict";
 
-  const makeButton = document.querySelector("#make");
-  const playButton = document.querySelector("#play");
-  const stopButton = document.querySelector("#stop");
-  const downloadButton = document.querySelector("#download");
+    const trackInput = document.getElementById("trackFile");
+    const sampleInput = document.getElementById("sampleFile");
+    const volumeInput = document.getElementById("volume");
+    const sensitivityInput = document.getElementById("sensitivity");
+    const volumeValue = document.getElementById("volumeValue");
+    const sensitivityValue = document.getElementById("sensitivityValue");
+    const createButton = document.getElementById("createButton");
+    const playButton = document.getElementById("playButton");
+    const downloadButton = document.getElementById("downloadButton");
+    const statusElement = document.getElementById("status");
 
-  let wavBlob = null;
-  let wavUrl = null;
-  let previewContext = null;
-  let previewSource = null;
+    let audioContext;
+    let trackBuffer = null;
+    let sampleBuffer = null;
+    let renderedBuffer = null;
+    let previewSource = null;
+    let wavObjectUrl = null;
 
-  levelInput.addEventListener("input", () => {
-    levelValue.textContent = Number(levelInput.value).toFixed(2);
-  });
+    const MIN_RATE = 0.5;
+    const MAX_RATE = 2.0;
 
-  async function decodeFile(file, context) {
-    return context.decodeAudioData(await file.arrayBuffer());
-  }
-
-  function makeMono(buffer) {
-    const mono = new Float32Array(buffer.length);
-    for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-      const data = buffer.getChannelData(channel);
-      for (let i = 0; i < data.length; i++) {
-        mono[i] += data[i] / buffer.numberOfChannels;
+    function getAudioContext() {
+      if (!audioContext) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) {
+          throw new Error("This browser does not support the Web Audio API.");
+        }
+        audioContext = new AudioContextClass();
       }
-    }
-    return mono;
-  }
-
-  // Find prominent rises in short-window loudness.
-  function detectTransients(buffer) {
-    const hop = 512;
-    const mono = makeMono(buffer);
-    const rms = [];
-
-    for (let start = 0; start + hop < mono.length; start += hop) {
-      let sum = 0;
-      for (let i = start; i < start + hop; i++) sum += mono[i] * mono[i];
-      rms.push(Math.sqrt(sum / hop));
+      return audioContext;
     }
 
-    const rises = new Float32Array(rms.length);
-    for (let i = 1; i < rms.length; i++) {
-      rises[i] = Math.max(0, rms[i] - rms[i - 1]);
+    function setStatus(message, type = "") {
+      statusElement.textContent = message;
+      statusElement.className = "status" + (type ? " " + type : "");
     }
 
-    const sorted = Array.from(rises).sort((a, b) => a - b);
-    const percentile = sorted[Math.floor(sorted.length * 0.985)] || 0;
-    const largestRise = sorted[sorted.length - 1] || 0;
-    const threshold = Math.max(percentile * 0.65, largestRise * 0.12, 0.004);
-
-    const minGapFrames = Math.ceil((0.11 * buffer.sampleRate) / hop);
-    const hits = [];
-    let lastHitFrame = -minGapFrames;
-
-    for (let i = 2; i < rises.length - 2; i++) {
-      const peak =
-        rises[i] >= threshold &&
-        rises[i] >= rises[i - 1] &&
-        rises[i] >= rises[i + 1];
-
-      if (peak && i - lastHitFrame >= minGapFrames) {
-        hits.push(Math.max(0, (i * hop) / buffer.sampleRate - 0.01));
-        lastHitFrame = i;
-      }
+    function updateButtons() {
+      const ready = Boolean(trackBuffer && sampleBuffer);
+      createButton.disabled = !ready;
+      playButton.disabled = !renderedBuffer;
+      downloadButton.disabled = !renderedBuffer;
     }
 
-    return hits;
-  }
+    function resetRenderedMix() {
+      stopPreview();
+      renderedBuffer = null;
+      playButton.disabled = true;
+      downloadButton.disabled = true;
 
-  // Measure RMS around a hit to estimate how loud that hit is.
-  function measureRms(buffer, mono, time, windowSeconds = 0.08) {
-    const center = Math.floor(time * buffer.sampleRate);
-    const halfWindow = Math.floor(windowSeconds * buffer.sampleRate / 2);
-    const start = Math.max(0, center - halfWindow);
-    const end = Math.min(mono.length, center + halfWindow);
-
-    if (end <= start) return 0;
-
-    let sum = 0;
-    for (let i = start; i < end; i++) sum += mono[i] * mono[i];
-    return Math.sqrt(sum / (end - start));
-  }
-
-  // Estimate a dominant pitch using autocorrelation after reducing to about 8 kHz.
-  // This is an approximation; drum attacks often do not have a stable musical pitch.
-  function estimatePitch(buffer, mono, time, windowSeconds = 0.12) {
-    const analysisRate = 8000;
-    const start = Math.floor(time * buffer.sampleRate);
-    const count = Math.floor(windowSeconds * analysisRate);
-    const data = new Float32Array(count);
-
-    for (let i = 0; i < count; i++) {
-      const sourceIndex = start + Math.floor(i * buffer.sampleRate / analysisRate);
-      if (sourceIndex >= 0 && sourceIndex < mono.length) {
-        data[i] = mono[sourceIndex];
+      if (wavObjectUrl) {
+        URL.revokeObjectURL(wavObjectUrl);
+        wavObjectUrl = null;
       }
     }
 
-    let mean = 0;
-    for (const value of data) mean += value;
-    mean /= Math.max(1, data.length);
-    for (let i = 0; i < data.length; i++) data[i] -= mean;
+    async function decodeFile(file) {
+      const context = getAudioContext();
+      const arrayBuffer = await file.arrayBuffer();
+      return context.decodeAudioData(arrayBuffer.slice(0));
+    }
 
-    let energy = 0;
-    for (const value of data) energy += value * value;
-    if (energy < 1e-8) return null;
+    function getPeak(buffer) {
+      let peak = 0;
 
-    const minLag = Math.floor(analysisRate / 1000);
-    const maxLag = Math.min(
-      Math.floor(analysisRate / 55),
-      data.length - 2
-    );
-
-    let bestLag = -1;
-    let bestScore = 0;
-
-    for (let lag = minLag; lag <= maxLag; lag++) {
-      let cross = 0;
-      let energyA = 0;
-      let energyB = 0;
-
-      for (let i = 0; i < data.length - lag; i++) {
-        const a = data[i];
-        const b = data[i + lag];
-        cross += a * b;
-        energyA += a * a;
-        energyB += b * b;
+      for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+        const data = buffer.getChannelData(channel);
+        for (let i = 0; i < data.length; i++) {
+          const value = Math.abs(data[i]);
+          if (value > peak) peak = value;
+        }
       }
 
-      const score = cross / Math.sqrt((energyA * energyB) || 1);
-      if (score > bestScore) {
-        bestScore = score;
-        bestLag = lag;
+      return peak;
+    }
+
+    function trimLeadingSilence(buffer) {
+      const peak = getPeak(buffer);
+
+      // A near-zero peak across the whole buffer indicates decoded silence.
+      if (!Number.isFinite(peak) || peak < 1e-6) {
+        throw new Error(
+          "The replacement sample appears to be silent. Check that the file contains audible audio."
+        );
       }
-    }
 
-    if (bestLag < 0 || bestScore < 0.18) return null;
-    return analysisRate / bestLag;
-  }
+      // Trim only the quiet lead-in; retain the rest of the sample and its tail.
+      const threshold = Math.max(peak * 0.01, 1e-6);
+      let firstActiveFrame = 0;
 
-  function clamp(value, min, max) {
-    return Math.max(min, Math.min(max, value));
-  }
+      for (let frame = 0; frame < buffer.length; frame++) {
+        let active = false;
+        for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+          if (Math.abs(buffer.getChannelData(channel)[frame]) >= threshold) {
+            active = true;
+            break;
+          }
+        }
+        if (active) {
+          firstActiveFrame = frame;
+          break;
+        }
+      }
 
-  function writeAscii(view, offset, text) {
-    for (let i = 0; i < text.length; i++) {
-      view.setUint8(offset + i, text.charCodeAt(i));
-    }
-  }
+      if (firstActiveFrame === 0) return buffer;
 
-  function encodeWav(left, right, sampleRate) {
-    const frames = left.length;
-    const channels = 2;
-    const bytesPerSample = 2;
-    const dataSize = frames * channels * bytesPerSample;
-    const arrayBuffer = new ArrayBuffer(44 + dataSize);
-    const view = new DataView(arrayBuffer);
-
-    writeAscii(view, 0, "RIFF");
-    view.setUint32(4, 36 + dataSize, true);
-    writeAscii(view, 8, "WAVE");
-    writeAscii(view, 12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, channels, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * channels * bytesPerSample, true);
-    view.setUint16(32, channels * bytesPerSample, true);
-    view.setUint16(34, 16, true);
-    writeAscii(view, 36, "data");
-    view.setUint32(40, dataSize, true);
-
-    let offset = 44;
-    for (let i = 0; i < frames; i++) {
-      const leftValue = clamp(left[i], -1, 1);
-      const rightValue = clamp(right[i], -1, 1);
-
-      view.setInt16(offset, leftValue < 0 ? leftValue * 32768 : leftValue * 32767, true);
-      offset += 2;
-      view.setInt16(offset, rightValue < 0 ? rightValue * 32768 : rightValue * 32767, true);
-      offset += 2;
-    }
-
-    return new Blob([arrayBuffer], { type: "audio/wav" });
-  }
-
-  function stopPreview() {
-    if (previewSource) {
-      try { previewSource.stop(); } catch (_) {}
-      try { previewSource.disconnect(); } catch (_) {}
-      previewSource = null;
-    }
-    stopButton.disabled = true;
-  }
-
-  makeButton.addEventListener("click", async () => {
-    const songFile = songInput.files[0];
-    const sampleFile = sampleInput.files[0];
-
-    if (!songFile || !sampleFile) {
-      statusEl.textContent = "Choose both audio files first.";
-      return;
-    }
-
-    stopPreview();
-    makeButton.disabled = true;
-    playButton.disabled = true;
-    downloadButton.disabled = true;
-    statusEl.textContent = "Loading and analyzing audio…";
-
-    let context;
-
-    try {
-      context = new AudioContext();
-
-      const [song, sample] = await Promise.all([
-        decodeFile(songFile, context),
-        decodeFile(sampleFile, context)
-      ]);
-
-      const hits = detectTransients(song);
-      if (!hits.length) throw new Error("No strong hits were detected.");
-
-      const songMono = makeMono(song);
-      const sampleMono = makeMono(sample);
-      const outputRate = song.sampleRate;
-      const overallLevel = Number(levelInput.value);
-
-      const sampleRms = measureRms(
-        sample,
-        sampleMono,
-        Math.min(0.04, sample.duration / 3),
-        Math.min(0.12, sample.duration)
+      const context = getAudioContext();
+      const trimmedLength = buffer.length - firstActiveFrame;
+      const trimmed = context.createBuffer(
+        buffer.numberOfChannels,
+        trimmedLength,
+        buffer.sampleRate
       );
 
-      if (sampleRms < 1e-7) {
-        throw new Error("The replacement sample appears to be silent.");
+      for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+        trimmed.getChannelData(channel).set(
+          buffer.getChannelData(channel).subarray(firstActiveFrame)
+        );
       }
 
-      statusEl.textContent =
-        `Found ${hits.length} possible hits. Matching pitch and loudness…`;
+      return trimmed;
+    }
 
-      const events = hits.map(time => {
-        const originalRms = measureRms(song, songMono, time);
-        const originalPitch = estimatePitch(song, songMono, time);
-        const replacementPitch = estimatePitch(sample, sampleMono, 0);
+    trackInput.addEventListener("change", async () => {
+      trackBuffer = null;
+      resetRenderedMix();
+      updateButtons();
 
-        let rate = 1;
-        if (originalPitch && replacementPitch) {
-          rate = clamp(originalPitch / replacementPitch, 0.5, 2);
+      const file = trackInput.files && trackInput.files[0];
+      if (!file) return;
+
+      setStatus("Loading original track…");
+      try {
+        trackBuffer = await decodeFile(file);
+        setStatus(`Loaded original track (${trackBuffer.duration.toFixed(2)} seconds).`, "success");
+      } catch (error) {
+        setStatus("Could not load the original track: " + error.message, "error");
+      }
+      updateButtons();
+    });
+
+    sampleInput.addEventListener("change", async () => {
+      sampleBuffer = null;
+      resetRenderedMix();
+      updateButtons();
+
+      const file = sampleInput.files && sampleInput.files[0];
+      if (!file) return;
+
+      setStatus("Loading replacement sample…");
+      try {
+        const decoded = await decodeFile(file);
+        sampleBuffer = trimLeadingSilence(decoded);
+        setStatus(
+          `Loaded replacement sample (${sampleBuffer.duration.toFixed(2)} seconds).`,
+          "success"
+        );
+      } catch (error) {
+        sampleBuffer = null;
+        setStatus("Could not load the replacement sample: " + error.message, "error");
+      }
+      updateButtons();
+    });
+
+    volumeInput.addEventListener("input", () => {
+      volumeValue.textContent = volumeInput.value + "%";
+    });
+
+    sensitivityInput.addEventListener("input", () => {
+      sensitivityValue.textContent = sensitivityInput.value + "%";
+    });
+
+    function monoSampleAt(buffer, time, duration, targetRate = 8000) {
+      const sourceRate = buffer.sampleRate;
+      const startFrame = Math.max(0, Math.floor(time * sourceRate));
+      const endFrame = Math.min(
+        buffer.length,
+        startFrame + Math.max(1, Math.floor(duration * sourceRate))
+      );
+      const blockSize = Math.max(1, Math.round(sourceRate / targetRate));
+      const mono = [];
+
+      for (let start = startFrame; start < endFrame; start += blockSize) {
+        const stop = Math.min(endFrame, start + blockSize);
+        let sum = 0;
+        let count = 0;
+
+        for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+          const data = buffer.getChannelData(channel);
+          for (let i = start; i < stop; i++) {
+            sum += data[i];
+            count++;
+          }
         }
 
-        // Match each replacement hit to the estimated original hit loudness.
-        const autoGain = clamp(originalRms / sampleRms, 0.12, 4);
-        const gain = autoGain * overallLevel;
+        if (count) mono.push(sum / count);
+      }
 
-        return { time, rate, gain };
+      return { samples: mono, sampleRate: sourceRate / blockSize };
+    }
+
+    function estimatePitch(buffer, startTime, duration = 0.12) {
+      const result = monoSampleAt(buffer, startTime, duration);
+      const samples = result.samples;
+      const sampleRate = result.sampleRate;
+
+      if (samples.length < 128) return null;
+
+      let mean = 0;
+      for (const value of samples) mean += value;
+      mean /= samples.length;
+
+      let energy = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const centered = samples[i] - mean;
+        energy += centered * centered;
+      }
+      if (energy / samples.length < 1e-8) return null;
+
+      const minFrequency = 50;
+      const maxFrequency = 1200;
+      const minLag = Math.max(2, Math.floor(sampleRate / maxFrequency));
+      const maxLag = Math.min(
+        Math.floor(sampleRate / minFrequency),
+        Math.floor(samples.length / 2)
+      );
+
+      if (maxLag <= minLag) return null;
+
+      let bestLag = -1;
+      let bestCorrelation = 0;
+      const correlations = new Float32Array(maxLag + 1);
+
+      for (let lag = minLag; lag <= maxLag; lag++) {
+        let cross = 0;
+        let energyA = 0;
+        let energyB = 0;
+
+        for (let i = 0; i < samples.length - lag; i++) {
+          const window = 0.5 - 0.5 * Math.cos(
+            (2 * Math.PI * i) / Math.max(1, samples.length - 1)
+          );
+          const a = (samples[i] - mean) * window;
+          const b = (samples[i + lag] - mean) * window;
+          cross += a * b;
+          energyA += a * a;
+          energyB += b * b;
+        }
+
+        const correlation = cross / Math.sqrt((energyA * energyB) || 1);
+        correlations[lag] = correlation;
+
+        if (correlation > bestCorrelation) {
+          bestCorrelation = correlation;
+          bestLag = lag;
+        }
+      }
+
+      if (bestLag < 0 || bestCorrelation < 0.25) return null;
+
+      // Prefer an earlier strong peak when it is a plausible fundamental period.
+      for (let lag = minLag + 1; lag < bestLag; lag++) {
+        if (
+          correlations[lag] > 0 &&
+          correlations[lag] >= bestCorrelation * 0.88 &&
+          correlations[lag] >= correlations[lag - 1] &&
+          correlations[lag] >= correlations[lag + 1]
+        ) {
+          bestLag = lag;
+          break;
+        }
+      }
+
+      const frequency = sampleRate / bestLag;
+      if (frequency < minFrequency || frequency > maxFrequency) return null;
+      return frequency;
+    }
+
+    function getRms(buffer, startTime, duration) {
+      const start = Math.max(0, Math.floor(startTime * buffer.sampleRate));
+      const end = Math.min(
+        buffer.length,
+        start + Math.max(1, Math.floor(duration * buffer.sampleRate))
+      );
+
+      let sumSquares = 0;
+      let count = 0;
+
+      for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+        const data = buffer.getChannelData(channel);
+        for (let i = start; i < end; i++) {
+          sumSquares += data[i] * data[i];
+          count++;
+        }
+      }
+
+      return count ? Math.sqrt(sumSquares / count) : 0;
+    }
+
+    function detectTransients(buffer, sensitivityPercent) {
+      const frameSize = Math.max(1, Math.floor(buffer.sampleRate * 0.02));
+      const hopSize = Math.max(1, Math.floor(buffer.sampleRate * 0.01));
+      const frameRms = [];
+
+      for (let start = 0; start < buffer.length; start += hopSize) {
+        const end = Math.min(buffer.length, start + frameSize);
+        let sumSquares = 0;
+        let count = 0;
+
+        for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+          const data = buffer.getChannelData(channel);
+          for (let i = start; i < end; i++) {
+            sumSquares += data[i] * data[i];
+            count++;
+          }
+        }
+
+        frameRms.push(count ? Math.sqrt(sumSquares / count) : 0);
+      }
+
+      const maxRms = Math.max(...frameRms);
+      if (!maxRms) return [];
+
+      // Higher sensitivity means lower rise and level thresholds.
+      const sensitivity = Number(sensitivityPercent) / 100;
+      const riseRatio = 1.85 - sensitivity * 0.65;
+      const globalRiseThreshold = maxRms * (0.055 - sensitivity * 0.035);
+      const minimumLevel = maxRms * (0.09 - sensitivity * 0.065);
+      const refractoryFrames = Math.max(1, Math.round(0.075 * buffer.sampleRate / hopSize));
+
+      const hits = [];
+      let lastHitFrame = -refractoryFrames;
+
+      for (let i = 1; i < frameRms.length - 1; i++) {
+        const current = frameRms[i];
+        const previous = frameRms[i - 1];
+        const rise = current - previous;
+
+        const isLocalPeak = current >= frameRms[i + 1];
+        const isRise = current > previous * riseRatio && rise > globalRiseThreshold;
+        const isLoudEnough = current >= minimumLevel;
+
+        if (
+          isLocalPeak &&
+          isRise &&
+          isLoudEnough &&
+          i - lastHitFrame >= refractoryFrames
+        ) {
+          hits.push((i * hopSize) / buffer.sampleRate);
+          lastHitFrame = i;
+        }
+      }
+
+      return hits;
+    }
+
+    async function createMix() {
+      if (!trackBuffer || !sampleBuffer) {
+        throw new Error("Choose both an original track and a replacement sample.");
+      }
+
+      const hits = detectTransients(trackBuffer, sensitivityInput.value);
+      if (!hits.length) {
+        throw new Error("No transients were detected. Try increasing detection sensitivity.");
+      }
+
+      setStatus(`Detected ${hits.length} hit${hits.length === 1 ? "" : "s"}. Rendering…`);
+
+      const samplePitch = estimatePitch(sampleBuffer, 0.01, Math.min(0.18, sampleBuffer.duration));
+      const hitInfo = hits.map((time) => {
+        const originalRms = getRms(trackBuffer, time, 0.1);
+        const sampleRms = getRms(sampleBuffer, 0, Math.min(0.12, sampleBuffer.duration));
+
+        let playbackRate = 1;
+        const originalPitch = estimatePitch(trackBuffer, time + 0.01, 0.12);
+
+        if (samplePitch && originalPitch) {
+          playbackRate = Math.max(
+            MIN_RATE,
+            Math.min(MAX_RATE, originalPitch / samplePitch)
+          );
+        }
+
+        let loudnessGain = 1;
+        if (originalRms > 1e-7 && sampleRms > 1e-7) {
+          loudnessGain = Math.max(0.05, Math.min(8, originalRms / sampleRms));
+        }
+
+        return { time, playbackRate, loudnessGain };
       });
 
-      const longestTail = Math.max(
-        ...events.map(event => sample.duration / event.rate)
+      const last = hitInfo[hitInfo.length - 1];
+      const outputDuration = Math.max(
+        trackBuffer.duration,
+        last.time + sampleBuffer.duration / MIN_RATE + 0.05
       );
-      const outputFrames = Math.ceil((song.duration + longestTail) * outputRate);
-      const left = new Float32Array(outputFrames);
-      const right = new Float32Array(outputFrames);
+      const sampleRate = trackBuffer.sampleRate;
+      const frameCount = Math.ceil(outputDuration * sampleRate);
 
-      const sampleLeft = sample.getChannelData(0);
-      const sampleRight = sample.numberOfChannels > 1
-        ? sample.getChannelData(1)
-        : sampleLeft;
+      const OfflineContextClass =
+        window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (!OfflineContextClass) {
+        throw new Error("This browser does not support OfflineAudioContext.");
+      }
 
-      for (const event of events) {
-        const startFrame = Math.round(event.time * outputRate);
-        const sourceStep = (sample.sampleRate / outputRate) * event.rate;
-        const framesForThisHit = Math.ceil(sample.length / sourceStep);
+      const offline = new OfflineContextClass(2, frameCount, sampleRate);
+      const master = offline.createGain();
+      master.gain.value = Number(volumeInput.value) / 100;
+      master.connect(offline.destination);
 
-        for (let outIndex = 0; outIndex < framesForThisHit; outIndex++) {
-          const outputFrame = startFrame + outIndex;
-          if (outputFrame >= outputFrames) break;
+      for (const hit of hitInfo) {
+        const source = offline.createBufferSource();
+        const gain = offline.createGain();
 
-          const sourcePosition = outIndex * sourceStep;
-          const indexA = Math.floor(sourcePosition);
-          if (indexA >= sample.length) break;
+        source.buffer = sampleBuffer;
+        source.playbackRate.value = hit.playbackRate;
+        gain.gain.value = hit.loudnessGain;
 
-          const indexB = Math.min(indexA + 1, sample.length - 1);
-          const fraction = sourcePosition - indexA;
+        source.connect(gain);
+        gain.connect(master);
+        source.start(hit.time);
+      }
 
-          const leftSample =
-            sampleLeft[indexA] * (1 - fraction) +
-            sampleLeft[indexB] * fraction;
+      renderedBuffer = await offline.startRendering();
+      playButton.disabled = false;
+      downloadButton.disabled = false;
+      setStatus(
+        `Created the mix with ${hits.length} replacement hit${hits.length === 1 ? "" : "s"}.`,
+        "success"
+      );
+    }
 
-          const rightSample =
-            sampleRight[indexA] * (1 - fraction) +
-            sampleRight[indexB] * fraction;
+    createButton.addEventListener("click", async () => {
+      createButton.disabled = true;
+      resetRenderedMix();
 
-          left[outputFrame] += leftSample * event.gain;
-          right[outputFrame] += rightSample * event.gain;
+      try {
+        await createMix();
+      } catch (error) {
+        renderedBuffer = null;
+        updateButtons();
+        setStatus("Could not create the track: " + error.message, "error");
+      } finally {
+        updateButtons();
+      }
+    });
+
+    function stopPreview() {
+      if (previewSource) {
+        try {
+          previewSource.stop();
+        } catch (_) {
+          // It may already have stopped.
+        }
+        previewSource.disconnect();
+        previewSource = null;
+      }
+      playButton.textContent = "Play";
+    }
+
+    playButton.addEventListener("click", async () => {
+      if (!renderedBuffer) return;
+
+      if (previewSource) {
+        stopPreview();
+        return;
+      }
+
+      try {
+        const context = getAudioContext();
+        await context.resume();
+
+        previewSource = context.createBufferSource();
+        previewSource.buffer = renderedBuffer;
+        previewSource.connect(context.destination);
+        previewSource.onended = () => {
+          if (previewSource) {
+            previewSource.disconnect();
+            previewSource = null;
+            playButton.textContent = "Play";
+          }
+        };
+        previewSource.start();
+        playButton.textContent = "Stop Preview";
+      } catch (error) {
+        stopPreview();
+        setStatus("Could not play the preview: " + error.message, "error");
+      }
+    });
+
+    function encodeWav(buffer) {
+      const channels = buffer.numberOfChannels;
+      const sampleRate = buffer.sampleRate;
+      const frames = buffer.length;
+      const bytesPerSample = 2;
+      const blockAlign = channels * bytesPerSample;
+      const dataSize = frames * blockAlign;
+      const arrayBuffer = new ArrayBuffer(44 + dataSize);
+      const view = new DataView(arrayBuffer);
+
+      function writeString(offset, text) {
+        for (let i = 0; i < text.length; i++) {
+          view.setUint8(offset + i, text.charCodeAt(i));
         }
       }
 
-      wavBlob = encodeWav(left, right, outputRate);
+      writeString(0, "RIFF");
+      view.setUint32(4, 36 + dataSize, true);
+      writeString(8, "WAVE");
+      writeString(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, channels, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * blockAlign, true);
+      view.setUint16(32, blockAlign, true);
+      view.setUint16(34, 16, true);
+      writeString(36, "data");
+      view.setUint32(40, dataSize, true);
 
-      if (wavUrl) URL.revokeObjectURL(wavUrl);
-      wavUrl = URL.createObjectURL(wavBlob);
+      const channelData = [];
+      for (let channel = 0; channel < channels; channel++) {
+        channelData.push(buffer.getChannelData(channel));
+      }
 
-      playButton.disabled = false;
-      downloadButton.disabled = false;
+      let offset = 44;
+      for (let frame = 0; frame < frames; frame++) {
+        for (let channel = 0; channel < channels; channel++) {
+          let sample = Math.max(-1, Math.min(1, channelData[channel][frame]));
+          const pcm = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+          view.setInt16(offset, pcm, true);
+          offset += 2;
+        }
+      }
 
-      const pitchMatches = events.filter(event => event.rate !== 1).length;
-      statusEl.textContent =
-        `Done: ${events.length} hits processed. Pitch adjustment was applied where pitch could be estimated.`;
-    } catch (error) {
-      console.error(error);
-      statusEl.textContent =
-        `Could not create the track: ${error.message || "unknown error"}`;
-    } finally {
-      makeButton.disabled = false;
-      if (context && context.state !== "closed") await context.close();
+      return new Blob([arrayBuffer], { type: "audio/wav" });
     }
-  });
 
-  playButton.addEventListener("click", async () => {
-    if (!wavBlob) return;
+    downloadButton.addEventListener("click", () => {
+      if (!renderedBuffer) return;
 
-    stopPreview();
+      if (wavObjectUrl) URL.revokeObjectURL(wavObjectUrl);
+      const wavBlob = encodeWav(renderedBuffer);
+      wavObjectUrl = URL.createObjectURL(wavBlob);
 
-    try {
-      previewContext = new AudioContext();
-      const buffer = await previewContext.decodeAudioData(await wavBlob.arrayBuffer());
-
-      previewSource = previewContext.createBufferSource();
-      previewSource.buffer = buffer;
-      previewSource.connect(previewContext.destination);
-      previewSource.onended = () => {
-        previewSource = null;
-        stopButton.disabled = true;
-      };
-
-      await previewContext.resume();
-      previewSource.start();
-      stopButton.disabled = false;
-      statusEl.textContent = "Playing the rendered replacement track.";
-    } catch (error) {
-      console.error(error);
-      statusEl.textContent = "Could not play the preview.";
-    }
-  });
-
-  stopButton.addEventListener("click", () => {
-    stopPreview();
-    statusEl.textContent = "Preview stopped.";
-  });
-
-  downloadButton.addEventListener("click", () => {
-    if (!wavUrl) return;
-
-    const link = document.createElement("a");
-    link.href = wavUrl;
-    link.download = "replacement-track.wav";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  });
-</script>
+      const link = document.createElement("a");
+      link.href = wavObjectUrl;
+      link.download = "beat-replaced.wav";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    });
+  </script>
 </body>
 </html>
