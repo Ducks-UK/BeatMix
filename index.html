@@ -13,33 +13,55 @@
       background: #11151c;
       font: 16px/1.5 system-ui, sans-serif;
     }
+
     main {
       background: #1c2430;
       padding: 24px;
       border-radius: 14px;
     }
+
     label {
       display: block;
       margin: 18px 0 6px;
       font-weight: 650;
     }
-    input[type="file"], input[type="range"] { width: 100%; }
+
+    input[type="file"],
+    input[type="range"] {
+      width: 100%;
+    }
+
     button {
       margin: 18px 8px 0 0;
       padding: 10px 16px;
       cursor: pointer;
     }
-    button:disabled { cursor: not-allowed; opacity: .55; }
-    #status { min-height: 1.5em; color: #c2cede; }
-    .note { color: #aab7c7; font-size: .92rem; }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+
+    #status {
+      min-height: 1.5em;
+      color: #c2cede;
+    }
+
+    .note {
+      color: #aab7c7;
+      font-size: 0.92rem;
+    }
   </style>
 </head>
 <body>
 <main>
   <h1>Beat Replacer</h1>
-  <p>Upload an original track and a short replacement sound. The original track is muted, and the replacement sound is placed at detected transients.</p>
+  <p>
+    Upload an original track and a short replacement sound. The original track
+    is muted; the replacement sound is placed at detected transients.
+  </p>
 
-  <label for="song">Original track (used for timing; it will be muted)</label>
+  <label for="song">Original track (used for timing; muted in the result)</label>
   <input id="song" type="file" accept="audio/*">
 
   <label for="sample">Replacement sound/sample</label>
@@ -61,9 +83,10 @@
   <button id="download" disabled>Download WAV</button>
 
   <p class="note">
-    The original track is not included in the result. This replaces detected transients,
-    not drums specifically; vocals or other sharp sounds may also trigger the sample.
-    Audio is processed in your browser.
+    Detection finds strong audio attacks, not drums specifically, so it may
+    trigger on other sharp sounds or miss quieter hits. The original track is
+    fully muted, including its vocals and instruments. Audio is processed in
+    your browser.
   </p>
 </main>
 
@@ -77,14 +100,15 @@
   const pitchValue = document.querySelector("#pitchValue");
   const statusEl = document.querySelector("#status");
 
+  const makeButton = document.querySelector("#make");
   const playButton = document.querySelector("#play");
   const stopButton = document.querySelector("#stop");
   const downloadButton = document.querySelector("#download");
 
   let wavBlob = null;
+  let wavUrl = null;
   let previewContext = null;
   let previewSource = null;
-  let wavUrl = null;
 
   levelInput.addEventListener("input", () => {
     levelValue.textContent = Number(levelInput.value).toFixed(2);
@@ -100,8 +124,7 @@
     return context.decodeAudioData(await file.arrayBuffer());
   }
 
-  // Detect strong rises in short-window volume.
-  // The minimum gap avoids counting a single attack several times.
+  // Detect prominent sudden increases in short-window volume.
   function detectTransients(buffer) {
     const sampleRate = buffer.sampleRate;
     const hop = 512;
@@ -115,6 +138,7 @@
     }
 
     const rms = [];
+
     for (let start = 0; start + hop < mono.length; start += hop) {
       let sum = 0;
       for (let i = start; i < start + hop; i++) {
@@ -124,6 +148,7 @@
     }
 
     const rises = new Float32Array(rms.length);
+
     for (let i = 1; i < rms.length; i++) {
       rises[i] = Math.max(0, rms[i] - rms[i - 1]);
     }
@@ -131,7 +156,11 @@
     const sorted = Array.from(rises).sort((a, b) => a - b);
     const percentile = sorted[Math.floor(sorted.length * 0.985)] || 0;
     const largestRise = sorted[sorted.length - 1] || 0;
-    const threshold = Math.max(percentile * 0.65, largestRise * 0.12, 0.004);
+    const threshold = Math.max(
+      percentile * 0.65,
+      largestRise * 0.12,
+      0.004
+    );
 
     const minimumGapFrames = Math.ceil((0.11 * sampleRate) / hop);
     const hits = [];
@@ -181,16 +210,26 @@
     view.setUint32(40, dataSize, true);
 
     let offset = 44;
+
     for (let i = 0; i < frames; i++) {
-      for (const channelData of [left, right]) {
-        const value = Math.max(-1, Math.min(1, channelData[i]));
-        view.setInt16(
-          offset,
-          value < 0 ? value * 32768 : value * 32767,
-          true
-        );
-        offset += 2;
-      }
+      // Clamp only when writing the WAV. There is no automatic peak
+      // normalization, so the volume slider affects the rendered level.
+      const leftValue = Math.max(-1, Math.min(1, left[i]));
+      const rightValue = Math.max(-1, Math.min(1, right[i]));
+
+      view.setInt16(
+        offset,
+        leftValue < 0 ? leftValue * 32768 : leftValue * 32767,
+        true
+      );
+      offset += 2;
+
+      view.setInt16(
+        offset,
+        rightValue < 0 ? rightValue * 32768 : rightValue * 32767,
+        true
+      );
+      offset += 2;
     }
 
     return new Blob([arrayBuffer], { type: "audio/wav" });
@@ -198,14 +237,21 @@
 
   function stopPreview() {
     if (previewSource) {
-      try { previewSource.stop(); } catch (_) {}
-      try { previewSource.disconnect(); } catch (_) {}
+      try {
+        previewSource.stop();
+      } catch (_) {}
+
+      try {
+        previewSource.disconnect();
+      } catch (_) {}
+
       previewSource = null;
     }
+
     stopButton.disabled = true;
   }
 
-  document.querySelector("#make").addEventListener("click", async () => {
+  makeButton.addEventListener("click", async () => {
     const songFile = songInput.files[0];
     const sampleFile = sampleInput.files[0];
 
@@ -217,6 +263,7 @@
     stopPreview();
     playButton.disabled = true;
     downloadButton.disabled = true;
+    makeButton.disabled = true;
     statusEl.textContent = "Loading and analyzing audio…";
 
     let decodeContext;
@@ -230,23 +277,26 @@
       ]);
 
       const hits = detectTransients(song);
+
       if (!hits.length) {
         throw new Error("No strong transients were detected.");
       }
 
+      // These values are read every time Create is pressed.
       const outputRate = song.sampleRate;
-      const pitchRate = Math.pow(2, Number(pitchInput.value) / 12);
+      const pitchSemitones = Number(pitchInput.value);
+      const pitchRate = Math.pow(2, pitchSemitones / 12);
       const volume = Number(levelInput.value);
 
-      // Output duration follows the original song, but the original audio itself
-      // is intentionally not copied into the output.
-      const sampleDuration = sample.duration / pitchRate;
-      const outputFrames =
-        Math.ceil((song.duration + sampleDuration) * outputRate);
+      const sampleDurationAtPitch = sample.duration / pitchRate;
+      const outputFrames = Math.ceil(
+        (song.duration + sampleDurationAtPitch) * outputRate
+      );
 
       statusEl.textContent =
-        `Found ${hits.length} possible hits. Building replacement audio…`;
+        `Found ${hits.length} possible hits. Rendering replacement audio…`;
 
+      // The output timeline matches the song, but its audio is not copied.
       const left = new Float32Array(outputFrames);
       const right = new Float32Array(outputFrames);
 
@@ -255,56 +305,58 @@
         ? sample.getChannelData(1)
         : sampleLeft;
 
-      const sampleStep = (sample.sampleRate / outputRate) * pitchRate;
+      // Changing pitch changes how quickly the sample is read.
+      const sourceStep =
+        (sample.sampleRate / outputRate) * pitchRate;
+      const framesPerHit = Math.ceil(sample.length / sourceStep);
 
-      // Mix each triggered sample directly into the output arrays.
-      // This avoids creating thousands of individual Web Audio nodes.
       for (const time of hits) {
         const startFrame = Math.round(time * outputRate);
-        let sourcePosition = 0;
 
-        while (sourcePosition < sample.length) {
-          const outputFrame = startFrame +
-            Math.floor(sourcePosition / sampleStep);
-
+        for (let outIndex = 0; outIndex < framesPerHit; outIndex++) {
+          const outputFrame = startFrame + outIndex;
           if (outputFrame >= outputFrames) break;
 
-          const sourceIndex = Math.floor(sourcePosition);
-          left[outputFrame] += sampleLeft[sourceIndex] * volume;
-          right[outputFrame] += sampleRight[sourceIndex] * volume;
+          const sourcePosition = outIndex * sourceStep;
+          const indexA = Math.floor(sourcePosition);
 
-          sourcePosition += sampleStep;
-        }
-      }
+          if (indexA >= sample.length) break;
 
-      // Keep the output from clipping when triggered samples overlap.
-      let peak = 0;
-      for (let i = 0; i < outputFrames; i++) {
-        peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
-      }
+          const indexB = Math.min(indexA + 1, sample.length - 1);
+          const fraction = sourcePosition - indexA;
 
-      if (peak > 0.99) {
-        const scale = 0.99 / peak;
-        for (let i = 0; i < outputFrames; i++) {
-          left[i] *= scale;
-          right[i] *= scale;
+          const leftSample =
+            sampleLeft[indexA] * (1 - fraction) +
+            sampleLeft[indexB] * fraction;
+
+          const rightSample =
+            sampleRight[indexA] * (1 - fraction) +
+            sampleRight[indexB] * fraction;
+
+          left[outputFrame] += leftSample * volume;
+          right[outputFrame] += rightSample * volume;
         }
       }
 
       wavBlob = encodeWav(left, right, outputRate);
 
-      if (wavUrl) URL.revokeObjectURL(wavUrl);
-      wavUrl = URL.createObjectURL(wavBlob);
+      if (wavUrl) {
+        URL.revokeObjectURL(wavUrl);
+      }
 
+      wavUrl = URL.createObjectURL(wavBlob);
       playButton.disabled = false;
       downloadButton.disabled = false;
+
       statusEl.textContent =
-        `Done. Created replacement audio for ${hits.length} detected hit positions.`;
+        `Done. Created replacement audio at ${hits.length} detected positions.`;
     } catch (error) {
       console.error(error);
       statusEl.textContent =
-        `Could not create the replacement track: ${error.message || "unknown error"}`;
+        `Could not create the track: ${error.message || "unknown error"}`;
     } finally {
+      makeButton.disabled = false;
+
       if (decodeContext && decodeContext.state !== "closed") {
         await decodeContext.close();
       }
@@ -318,13 +370,15 @@
 
     try {
       previewContext = new AudioContext();
-      const buffer = await previewContext.decodeAudioData(
+
+      const audioBuffer = await previewContext.decodeAudioData(
         await wavBlob.arrayBuffer()
       );
 
       previewSource = previewContext.createBufferSource();
-      previewSource.buffer = buffer;
+      previewSource.buffer = audioBuffer;
       previewSource.connect(previewContext.destination);
+
       previewSource.onended = () => {
         previewSource = null;
         stopButton.disabled = true;
@@ -332,15 +386,19 @@
 
       await previewContext.resume();
       previewSource.start();
+
       stopButton.disabled = false;
-      statusEl.textContent = "Playing preview.";
+      statusEl.textContent = "Playing the rendered replacement track.";
     } catch (error) {
       console.error(error);
       statusEl.textContent = "Could not play the preview.";
     }
   });
 
-  stopButton.addEventListener("click", stopPreview);
+  stopButton.addEventListener("click", () => {
+    stopPreview();
+    statusEl.textContent = "Preview stopped.";
+  });
 
   downloadButton.addEventListener("click", () => {
     if (!wavUrl) return;
